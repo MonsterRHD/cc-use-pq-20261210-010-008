@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { stageServer } from '../stage/http.js';
+import { HOLD_CAPTION } from '../stage/caption-swap.js';
 import { launch, observe } from './browser.js';
 
 async function ready(page, title) {
@@ -46,6 +47,183 @@ async function call(origin, path, payload) {
     body: JSON.stringify(payload),
   });
   return { code: response.status, body: await response.json() };
+}
+
+async function getJSON(origin, path) {
+  const response = await fetch(origin + path);
+  return { status: response.status, body: await response.json() };
+}
+
+// 临场撤换连续核验：同一句正在公放时完成撤下与确认替代，
+// 再做投影离线/同页恢复与清缓存新开；390px 真实 Chromium 下
+// 恢复窗口的脚本+接口线路传输不得超过 12 KiB，长替代句不得造成横向溢出。
+const SWAP_BUDGET = 12 * 1024;
+const SWAP_ORIGINAL = '校园书画巡展开始';
+const SWAP_LONG = '经确认替代句：' + '长'.repeat(52) + 'a'.repeat(36);
+const SWAP_BASIS = '教研组长现场确认，依据教师撤换裁定记录 008';
+const SWAP_REASON = '教师裁定该句不再继续公开';
+
+async function swapScenario(browser, mode) {
+  const local = await boot(mode);
+  const deskObs = await observe(browser, false);
+  const tvObs = await observe(browser, true);
+  const desk = deskObs.page;
+  const screen = tvObs.page;
+  const metrics = { budget: SWAP_BUDGET, longChars: SWAP_LONG.length };
+  try {
+    const sign = await call(local.origin, 'write/sign', { revision: 1, note: '临场撤换核验签发' });
+    assert.equal(sign.code, 201);
+    const open = await call(local.origin, 'write/operate', {
+      revision: 0, action: 'open', version: 1, at: 5, memo: '开场',
+    });
+    assert.equal(open.code, 201);
+    const start = await call(local.origin, 'write/operate', {
+      revision: open.body.revision, action: 'start', card: 'S01', at: 7, memo: '第一节上场',
+    });
+    assert.equal(start.code, 201);
+    assert.equal(start.body.revision, 2);
+
+    await tvObs.phase('连续核验·同句正在公放', async () => {
+      await screen.goto(local.origin + '/screen');
+      await screenState(screen, 'live', SWAP_ORIGINAL);
+    }, true);
+
+    await desk.goto(local.origin + '/#desk');
+    await ready(desk, '现场场控');
+    await desk.locator('[data-swap-status="signed"]').waitFor();
+    const pin = await desk.locator('.swap-pin').first().innerText();
+    assert.match(pin, /S01/);
+    assert.match(pin, /纸上行旅/);
+    assert.match(pin, /第 1 段/);
+    assert.equal(await desk.locator('.swap-original').innerText(), '当前签发句：' + SWAP_ORIGINAL);
+
+    // 1) 场控撤下当前这一段（UI 办理，秒数 20）。
+    const signedCard = desk.locator('[data-swap-status="signed"]');
+    await signedCard.getByLabel(/撤下说明/).fill(SWAP_REASON);
+    await signedCard.getByLabel('撤下秒数').fill('20');
+    await signedCard.getByRole('button', { name: '撤下当前字幕' }).click();
+    await desk.locator('[data-swap-status="pending"]').waitFor();
+
+    await screenState(screen, 'live', HOLD_CAPTION);
+    await screen.locator('.caption.caption-hold').waitFor();
+    assert.equal(await screen.locator('.caption').textContent(), HOLD_CAPTION);
+    const pendingWire = await getJSON(local.origin, '/api/screen');
+    assert.equal(pendingWire.body.now.kind, 'hold');
+    assert.doesNotMatch(JSON.stringify(pendingWire.body), new RegExp(SWAP_ORIGINAL));
+    assert.doesNotMatch(JSON.stringify(pendingWire.body), /教师裁定/);
+
+    // 2) 准备并确认经批准的长替代句（秒数 25），同一槽位立即合法显示。
+    const pendingCard = desk.locator('[data-swap-status="pending"]');
+    await pendingCard.getByLabel('替代句').fill(SWAP_LONG);
+    await pendingCard.getByLabel(/批准依据/).fill(SWAP_BASIS);
+    await pendingCard.getByLabel('批准秒数').fill('25');
+    await pendingCard.getByRole('button', { name: '确认替代句并公放' }).click();
+    await desk.locator('[data-swap-status="approved"]').waitFor();
+
+    await tvObs.phase('长替代句·390 宽零横向溢出', async () => {
+      await screenState(screen, 'live', SWAP_LONG);
+    });
+    const layout = tvObs.lastPhase();
+    assert.equal(layout.overflow, false, '长替代句阶段检测到横向溢出');
+    const box = await screen.evaluate(() => {
+      const caption = document.querySelector('.caption');
+      const rect = caption.getBoundingClientRect();
+      return { doc: document.documentElement.scrollWidth, inner: window.innerWidth,
+        captionWidth: Math.round(rect.width), captionScroll: caption.scrollWidth };
+    });
+    assert.ok(box.doc <= box.inner, 'document 横向溢出: ' + JSON.stringify(box));
+    assert.ok(box.captionScroll <= box.captionWidth + 1, '字幕段内部横向溢出: ' + JSON.stringify(box));
+    metrics.longLayout = box;
+
+    const approvedWire = await getJSON(local.origin, '/api/screen');
+    assert.equal(approvedWire.body.now.caption, SWAP_LONG);
+    assert.doesNotMatch(JSON.stringify(approvedWire.body), /教研组长/);
+
+    // 3) 投影离线：清屏并出现中断提示；恢复后同页轮询首次合法显示即替代句。
+    await tvObs.offline(true);
+    await screen.getByRole('alert').waitFor();
+    assert.equal(await screen.locator('.caption').textContent(), '');
+    await tvObs.phase('网络恢复到替代句首次合法显示', async () => {
+      await tvObs.offline(false);
+      await screenState(screen, 'live', SWAP_LONG);
+    });
+    const recovery = tvObs.lastPhase();
+    metrics.recoveryTransfer = recovery.scripts.transfer + recovery.data.transfer;
+    metrics.recovery = { overflow: recovery.overflow,
+      scripts: recovery.scripts.transfer, api: recovery.data.transfer, elapsed: recovery.elapsed };
+    assert.ok(metrics.recoveryTransfer <= SWAP_BUDGET,
+      '恢复窗口脚本+接口传输 ' + metrics.recoveryTransfer + ' 超过 12 KiB');
+    assert.equal(recovery.overflow, false);
+
+    // 4) 普通观众“投影新开”：清缓存后全新加载，仍只得到当前可公放内容；
+    //    脚本与接口的线路传输合计同样必须在 12 KiB 内。
+    await tvObs.clearCache();
+    await tvObs.phase('恢复后投影新开·脚本与接口预算', async () => {
+      await screen.goto(local.origin + '/screen');
+      await screenState(screen, 'live', SWAP_LONG);
+    }, true);
+    const reopen = tvObs.lastPhase();
+    metrics.reopenTransfer = reopen.scripts.transfer + reopen.data.transfer;
+    metrics.reopen = { overflow: reopen.overflow,
+      scripts: reopen.scripts.transfer, api: reopen.data.transfer, elapsed: reopen.elapsed,
+      scriptItems: reopen.scripts.items.map(row => ({ path: row.path, transfer: row.transfer })) };
+    assert.ok(metrics.reopenTransfer <= SWAP_BUDGET,
+      '新开窗口脚本+接口传输 ' + metrics.reopenTransfer + ' 超过 12 KiB');
+    assert.equal(reopen.overflow, false);
+    assert.equal(await screen.locator('.caption').textContent(), SWAP_LONG);
+
+    // 5) 正好切到下一节：S01 退场、S02（另一队）上场，替代词不得错投。
+    await operation(desk, 'finish', 96, '第一节撤换后正常退场', 5);
+    await operation(desk, 'start', 112, '第二节榆树组上场', 6);
+    await screenState(screen, 'live', '从纸上看山色');
+    assert.equal(await screen.locator('.projector h1').textContent(), '笔下的远山');
+    const nextCaption = await screen.locator('.caption').textContent();
+    assert.equal(nextCaption, '从纸上看山色');
+    assert.ok(!nextCaption.includes(SWAP_LONG));
+    await desk.locator('[data-swap-status="signed"]').waitFor();
+    const nextPin = await desk.locator('.swap-pin').first().innerText();
+    assert.match(nextPin, /S02/);
+    assert.match(nextPin, /笔下的远山/);
+
+    const records = desk.getByRole('table', { name: '字幕撤换经办' });
+    await records.waitFor();
+    const rowText = await records.getByRole('row').filter({ hasText: 'SW01' }).innerText();
+    assert.ok(rowText.includes(SWAP_ORIGINAL), '经办记录缺少原公放句: ' + rowText);
+    assert.ok(rowText.includes(SWAP_LONG), '经办记录缺少批准替代句: ' + rowText);
+    assert.ok(rowText.includes(SWAP_BASIS), '经办记录缺少批准依据: ' + rowText);
+    assert.match(rowText, /00:20/);
+    assert.match(rowText, /00:25/);
+
+    // 6) 复盘页面与 CSV 能分辨公放内容、撤下时点与批准依据；旧签发材料原样保留。
+    await navigate(desk, '演出复盘');
+    const archiveTable = desk.getByRole('table', { name: '字幕撤换经办' });
+    await archiveTable.waitFor();
+    const archiveRow = await archiveTable.getByRole('row').filter({ hasText: 'SW01' }).innerText();
+    assert.ok(archiveRow.includes(SWAP_ORIGINAL));
+    assert.ok(archiveRow.includes(SWAP_LONG));
+    assert.ok(archiveRow.includes(SWAP_BASIS));
+    const csv = await exported(desk);
+    assert.ok(csv.includes('撤下字幕'));
+    assert.ok(csv.includes('确认替代字幕'));
+    assert.ok(csv.includes(SWAP_LONG));
+    assert.ok(csv.includes(SWAP_BASIS));
+    const edition = await getJSON(local.origin, '/api/edition/1');
+    assert.equal(edition.body.cards[0].cues[0].text, SWAP_ORIGINAL);
+    const captionsSheet = await getJSON(local.origin, '/api/sheet/1?desk=captions');
+    assert.equal(captionsSheet.body.lines[0].cues[0].text, SWAP_ORIGINAL);
+    const liveNow = await getJSON(local.origin, '/api/screen');
+    assert.equal(liveNow.body.now.caption, '从纸上看山色');
+
+    const tvReport = await tvObs.report();
+    const deskReport = await deskObs.report();
+    assert.deepEqual(tvReport.errors, []);
+    assert.deepEqual(deskReport.errors, []);
+    metrics.errors = { tv: tvReport.errors, desk: deskReport.errors };
+    return metrics;
+  } finally {
+    await Promise.all([tvObs.close(), deskObs.close()]);
+    await local.close();
+  }
 }
 
 async function skipRest(origin, revision) {
@@ -165,10 +343,14 @@ try {
   const plot = manifest.parts.find(part => part.sources.includes('site/plot.js')).url;
   assert.ok(split.staff.phases.slice(0, -1).every(phase => !phase.scripts.items.some(row => row.path === plot)));
   assert.ok(split.staff.phases.at(-1).scripts.items.some(row => row.path === plot));
+  const swap = await swapScenario(browser, 'split');
+  assert.ok(swap.recoveryTransfer <= SWAP_BUDGET);
+  assert.ok(swap.reopenTransfer <= SWAP_BUDGET);
   console.log(JSON.stringify({
     chromium: browser.version(),
     projectorCold: { split: small.scripts.body, single: whole.scripts.body,
       splitTransfer: small.scripts.transfer, singleTransfer: whole.scripts.transfer },
+    swapContinuity: swap,
     split: { tv: split.tv, staff: split.staff }, single: { tv: single.tv, staff: single.staff },
   }, null, 2));
 } finally { await browser.close(); }

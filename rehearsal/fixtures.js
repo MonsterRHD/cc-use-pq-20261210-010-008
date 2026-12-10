@@ -44,6 +44,7 @@ export const publicStates = {
 
 export const stepNames = {
   published: '签发台本', opened: '开场', started: '节目上场', caption: '发出字幕',
+  caption_pulled: '撤下字幕', caption_replaced: '确认替代字幕',
   paused: '暂停', resumed: '恢复', finished: '节目退场', skipped: '节目跳过', closed: '落幕',
 };
 

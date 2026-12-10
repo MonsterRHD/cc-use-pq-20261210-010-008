@@ -66,8 +66,9 @@ export async function observe(browser, compact) {
         long: window.stageLong.filter(row => row.at >= mark).map(row => Math.round(row.duration)),
       };
     }, since);
-    phases.push({ name, elapsed: stats.elapsed, overflow: stats.over, ...summarize(stats.resources),
-      cls: layoutShift(stats.shifts), long: stats.long });
+    const record = { name, elapsed: stats.elapsed, overflow: stats.over, ...summarize(stats.resources),
+      cls: layoutShift(stats.shifts), long: stats.long };
+    phases.push(record);
     return outcome;
   }
 
@@ -77,5 +78,6 @@ export async function observe(browser, compact) {
     return { phases, errors, coverage: coverage(results), runtime: metrics.metrics.filter(({ name }) =>
       /^(ScriptDuration|TaskDuration|LayoutDuration|JSHeapUsedSize)$/.test(name)) };
   }
-  return { page, phase, report, close: () => context.close(), offline: state => context.setOffline(state) };
+  return { page, phase, report, close: () => context.close(), offline: state => context.setOffline(state),
+    clearCache: () => cdp.send('Network.clearBrowserCache'), lastPhase: () => phases.at(-1) };
 }

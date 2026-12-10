@@ -15,7 +15,10 @@ export async function projector({ signal }) {
     indicator.textContent = publicStates[snapshot.state];
     indicator.dataset.state = snapshot.state;
     title.textContent = snapshot.now?.title ?? '校园联演';
+    const hold = snapshot.now?.kind === 'hold';
     text.textContent = snapshot.state === 'paused' ? '请稍候' : snapshot.now?.caption ?? '';
+    text.dataset.kind = snapshot.now?.kind ?? '';
+    text.classList.toggle('caption-hold', hold && snapshot.state !== 'paused');
     next.textContent = snapshot.next && snapshot.state !== 'paused' ? '下一节：' + snapshot.next : '';
   }
 
@@ -37,6 +40,8 @@ export async function projector({ signal }) {
       delete indicator.dataset.state;
       indicator.textContent = '现场状态待核';
       text.textContent = '';
+      delete text.dataset.kind;
+      text.classList.remove('caption-hold');
       next.textContent = '';
       etag = undefined;
       warning.replaceChildren(notice('连接中断，恢复后将重新读取现场。', true));

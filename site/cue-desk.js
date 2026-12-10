@@ -1,5 +1,6 @@
 import { kits, publicStates, teams, timecode } from '../rehearsal/fixtures.js';
 import { load, write } from './client.js';
+import { swapPanel } from './caption-swap.js';
 import { button, card, el, field, link, notice, select, submit, table } from './ui.js';
 
 function choices(view) {
@@ -55,6 +56,15 @@ function command(view, context) {
 export async function page(context) {
   const view = await load('desk', context.signal);
   const current = view.current;
+  const swapByCue = new Map((view.swapRecords ?? [])
+    .filter(row => row.card === current?.id)
+    .map(row => [row.cue, row]));
+  const cueStateCell = (index, sent) => {
+    const record = swapByCue.get(index);
+    if (!record) return sent ? '是' : '否';
+    return el('span', { class: 'swap-tag ' + record.status, 'data-cue-swap': String(index) },
+      record.status === 'approved' ? '已换替代' : '已撤待认');
+  };
   return [
     el('h1', {}, '现场场控'),
     card(el('p', { class: 'status', 'data-state': view.state }, publicStates[view.state]),
@@ -66,9 +76,10 @@ export async function page(context) {
       current && el('p', {}, kits[current.kit].title + ' · 计划 ' + timecode(current.start)),
       view.turnaround && notice('承接 ' + view.turnaround.previous + '，计划换景 '
         + view.turnaround.required + ' 秒，建议 ' + timecode(view.turnaround.earliest) + ' 后上场。'),
-      view.active && table('字幕台本', ['顺序', '台本秒数', '字幕', '已发'], current.cues.map((cue, index) => [
-        String(index + 1), timecode(cue.at), cue.text, index <= view.cue ? '是' : '否',
+      view.active && table('字幕台本', ['顺序', '台本秒数', '字幕', '已发/撤换'], current.cues.map((cue, index) => [
+        String(index + 1), timecode(cue.at), cue.text, cueStateCell(index, index <= view.cue),
       ]))),
+    swapPanel(view, context),
     command(view, context),
     link('打开投影屏', '/screen'),
   ].filter(Boolean);

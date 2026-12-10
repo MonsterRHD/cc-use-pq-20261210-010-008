@@ -30,14 +30,26 @@ table { border-collapse: collapse; width: 100%; text-align: left; }
 td, th { border-top: 1px solid #d6e1d9; padding: .43rem .58rem; min-width: 4rem; }
 th { white-space: nowrap; background: #eaf2ec; }
 caption { text-align: left; font-weight: 680; padding: .42rem .58rem; }
-.projector { background: #19342c; color: #fff9e8; padding: clamp(1rem, 6vw, 4rem); border-radius: .68rem; min-height: 48vh; display: grid; align-content: center; }
-.projector h1 { font-size: clamp(2rem, 6vw, 4rem); }
-.caption { min-height: 3.5em; font-size: clamp(1.35rem, 5vw, 3.2rem); }
+.projector { background: #19342c; color: #fff9e8; padding: clamp(1rem, 6vw, 4rem); border-radius: .68rem; min-height: 48vh; display: grid; align-content: center; min-width: 0; }
+.projector h1 { font-size: clamp(2rem, 6vw, 4rem); max-width: 100%; overflow-wrap: anywhere; }
+.caption { min-height: 3.5em; font-size: clamp(1.35rem, 5vw, 3.2rem); max-width: 100%; min-width: 0; overflow-wrap: anywhere; word-break: break-word; }
+.caption-hold { color: #ffd9a0; }
+.caption-hold::before { content: '● '; font-size: .8em; }
 .status { color: #495d54; font-weight: 650; }
 .projector .status { color: #f2c893; }
 canvas { display: block; width: 100%; height: auto; background: #f0f5f0; border-radius: .4rem; }
 [hidden] { display: none; }
 code { overflow-wrap: anywhere; }
+.swap-card { border-color: #d9b382; background: #fffdf8; }
+.swap-pin { font-size: 1.05rem; margin-bottom: .25rem; overflow-wrap: anywhere; }
+.swap-original { color: #4a5a51; }
+.swap-state-line { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+.swap-approved-text { font-weight: 650; color: #24503d; overflow-wrap: anywhere; }
+.swap-feedback:empty { display: none; }
+.swap-records h3 { margin: .9rem 0 .4rem; font-size: 1.05rem; }
+.swap-tag { display: inline-block; padding: .1rem .5rem; border-radius: 999px; font-size: .82em; font-weight: 650; white-space: nowrap; border: 1px solid transparent; }
+.swap-tag.pending { background: #fff1d9; color: #7a4a12; border-color: #d9a35c; }
+.swap-tag.approved { background: #e3f0e8; color: #24503d; border-color: #8fb8a2; }
 @media print {
   :root { background: white; color: black; }
   header, footer, .sheet-controls { display: none; }

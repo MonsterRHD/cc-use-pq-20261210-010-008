@@ -144,6 +144,80 @@ test('拆分入口只携带投影依赖，打印走台与复盘时间线按需�
   assert.equal(digest(entryText), digest(await readFile(join(folder, 'split', entry.url), 'utf8')));
 }));
 
+test('临场撤换与确认替代经 HTTP 生效：公开快照只含当前可公放内容，复盘 CSV 留痕', async () => withStage(async ({ get, post }) => {
+  const signed = await post('sign', 'swap-sign', { revision: 1, note: '撤换核验签发' });
+  assert.equal(signed.status, 201);
+  const open = await post('operate', 'swap-open', { action: 'open', revision: 0, version: 1, at: 5, memo: '开场' });
+  assert.equal(open.status, 201);
+  const start = await post('operate', 'swap-start', { action: 'start', revision: 1, card: 'S01', at: 7, memo: '上场' });
+  assert.equal(start.status, 201);
+
+  const onAir = await get('/api/screen');
+  const onAirJSON = await onAir.json();
+  assert.equal(onAirJSON.now.caption, '校园书画巡展开始');
+  const etagBefore = onAir.headers.get('etag');
+
+  const pulled = await post('operate', 'swap-pull', {
+    action: 'withdraw', revision: 2, card: 'S01', cue: 0, at: 20,
+    memo: '教师裁定该句不再继续公开',
+  });
+  assert.equal(pulled.status, 201);
+  const pulledAnswer = await pulled.json();
+  assert.equal(pulledAnswer.published.now.kind, 'hold');
+
+  const pending = await get('/api/screen', { headers: { 'If-None-Match': etagBefore } });
+  assert.equal(pending.status, 200);
+  assert.notEqual(pending.headers.get('etag'), etagBefore);
+  const pendingJSON = await pending.json();
+  assert.equal(pendingJSON.now.caption, '本句已临时撤下，替代字幕正在确认，请稍候');
+  assert.equal(pendingJSON.now.kind, 'hold');
+  const pendingWire = JSON.stringify(pendingJSON);
+  assert.doesNotMatch(pendingWire, /校园书画巡展开始/);
+  assert.doesNotMatch(pendingWire, /教师裁定/);
+
+  // 重复撤下与错段提交都被拒绝，且不占用新版本。
+  const dup = await post('operate', 'swap-pull-dup', {
+    action: 'withdraw', revision: 3, card: 'S01', cue: 0, at: 21, memo: '重复',
+  });
+  assert.equal(dup.status, 409);
+  const wrongCue = await post('operate', 'swap-pull-wrong', {
+    action: 'withdraw', revision: 3, card: 'S01', cue: 1, at: 21, memo: '错段',
+  });
+  assert.equal(wrongCue.status, 409);
+
+  const approved = await post('operate', 'swap-approve', {
+    action: 'replace', revision: 3, card: 'S01', cue: 0, at: 25,
+    memo: '教研组长现场确认依据', basis: '教研组长现场确认依据', text: '请改看入口处的合作长卷',
+  });
+  assert.equal(approved.status, 201);
+  const approvedJSON = await approved.json();
+  assert.equal(approvedJSON.published.now.caption, '请改看入口处的合作长卷');
+
+  const current = await get('/api/screen');
+  const currentJSON = await current.json();
+  assert.equal(currentJSON.now.kind, 'replaced');
+  assert.equal(currentJSON.now.caption, '请改看入口处的合作长卷');
+  assert.doesNotMatch(JSON.stringify(currentJSON), /教研组长/);
+
+  const edition = await get('/api/edition/1');
+  const editionJSON = await edition.json();
+  assert.equal(editionJSON.cards[0].cues[0].text, '校园书画巡展开始');
+
+  const archiveResponse = await get('/api/archive');
+  const archiveJSON = await archiveResponse.json();
+  assert.equal(archiveJSON.captionSwaps.length, 1);
+  assert.equal(archiveJSON.captionSwaps[0].status, 'approved');
+  assert.equal(archiveJSON.captionSwaps[0].broadcast.text, '校园书画巡展开始');
+  assert.equal(archiveJSON.captionSwaps[0].basis, '教研组长现场确认依据');
+
+  const csvResponse = await get('/api/archive.csv');
+  const csvText = await csvResponse.text();
+  assert.match(csvText, /撤下字幕/);
+  assert.match(csvText, /确认替代字幕/);
+  assert.match(csvText, /请改看入口处的合作长卷/);
+  assert.match(csvText, /教研组长现场确认依据/);
+}));
+
 test('浏览器计量区分资源负载、线路传输、布局窗口与已运行脚本覆盖', () => {
   const timing = [
     { name: 'http://127.0.0.1/assets/stage-1.js', encodedBodySize: 90, transferSize: 120, duration: 2 },

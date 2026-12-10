@@ -1,5 +1,6 @@
 import { stepNames } from '../rehearsal/fixtures.js';
 
+import { swapRecords } from './caption-swap.js';
 import { changeoverEvidence } from './turnarounds.js';
 
 export function actuals(run, edition) {
@@ -36,6 +37,7 @@ export function archive(run, edition) {
   return {
     edition: edition.version, seal: edition.seal, state: run.state,
     title: edition.title, cards, events: run.trail,
+    captionSwaps: swapRecords(run, edition),
     last: run.lastAt, turnarounds: changeoverEvidence(edition, run.trail),
   };
 }
@@ -55,6 +57,12 @@ export function csv(report) {
     [], ['操作版本', '事件', '节目号', '字幕编号', '现场秒数', '现场说明'],
     ...report.events.map(row => [row.revision, stepNames[row.kind], row.card, row.cue === null ? null : row.cue + 1,
       row.at, row.memo]),
+    [], ['撤换编号', '节目号', '节目', '段次', '原签发字幕', '撤下时实际公放', '撤下秒数', '撤下说明',
+      '撤换状态', '批准替代句', '批准秒数', '批准依据'],
+    ...report.captionSwaps.map(row => [row.id, row.card, row.title, row.cueNo,
+      row.signed?.text ?? '', row.broadcast?.text ?? '', row.withdrawnAt, row.reason,
+      row.status === 'approved' ? '已批准替代' : '等待替代确认',
+      row.replacement?.text ?? '', row.approvedAt ?? '', row.basis ?? '']),
     [], ['实际换景', '离场节目', '上场节目', '交台', '接台', '要求秒数', '实际秒数', '余量秒数'],
     ...report.turnarounds.map(row => [row.id, row.fromTitle, row.title, row.releasedAt, row.nextAt,
       row.required, row.observed, row.deviation]),

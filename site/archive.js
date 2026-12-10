@@ -52,10 +52,25 @@ export async function page({ signal }) {
     report.turnarounds.map(row => [row.fromTitle, row.title, row.required, row.observed,
       row.deviation < 0 ? '压缩 ' + Math.abs(row.deviation) + ' 秒' : row.deviation + ' 秒']))
     : notice('尚无相邻上场记录。');
+  const swaps = report.captionSwaps ?? [];
+  const swapCard = swaps.length
+    ? card(el('h2', {}, '字幕撤换与替代审批'),
+      notice('原签发内容与版本保持不变；下表区分撤下时真正公放的句子、撤下时点，以及经确认替代句的批准依据。'),
+      table('字幕撤换经办',
+        ['编号', '节目', '段次', '状态', '原签发内容', '撤下时公放', '撤下时间', '撤下说明',
+          '批准替代句', '批准时间', '批准依据'],
+        swaps.map(row => [
+          row.id, row.card + ' ' + row.title, '第 ' + row.cueNo + ' 段',
+          row.status === 'approved' ? '已批准替代' : '等待替代确认',
+          row.signed?.text ?? '—', row.broadcast?.text ?? '—', asTime(row.withdrawnAt), row.reason,
+          row.replacement?.text ?? '—', asTime(row.approvedAt), row.basis ?? '—',
+        ])))
+    : card(el('h2', {}, '字幕撤换与替代审批'), notice('本场没有字幕撤换记录。'));
   return [
     el('h1', {}, '演出复盘'),
     card(el('p', {}, '使用台本第 ' + report.edition + ' 版'), el('code', {}, report.seal), schedule, turnovers),
     card(el('h2', {}, '实演和原据'), field('筛选节目', selector), showPlot, diagram, feedback, records,
       link('下载演出 CSV', '/api/archive.csv')),
+    swapCard,
   ];
 }
